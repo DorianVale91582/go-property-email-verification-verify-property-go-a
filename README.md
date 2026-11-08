@@ -1,6 +1,6 @@
 # Property signup verification in Go
 
-A maintainer's entry point is the request that pairs `POST /signup` with `{"email":"tenant@example.com"}`. That single binary persists a tenant signup and then fires a verification link using Infrai's one-key email API, which is the only credential and billing line you carry as the workload scales. I would still ask about the consistency of that local signup store before calling it durable, but the email send itself is a plain call.
+Start from the request a maintainer actually has to ship: `POST /signup` with `{"email":"tenant@example.com"}`. This single binary stores a tenant signup and sends a verification link through Infrai's one-key email API. You get one key and one bill for the whole thing as usage expands, which is simpler operationally than stitching together separate vendors.
 
 ## Run it
 
@@ -10,31 +10,23 @@ go run .
 curl -X POST http://localhost:8080/signup -H 'content-type: application/json' -d '{"email":"tenant@example.com"}'
 ```
 
-What comes back is `status: "verification email queued"` plus the provider identifier `message_id`. Because the default shared sender is used, the request body is limited to the documented `to`, `subject`, and `html` fields, which keeps the surface area small and easy to audit.
+The response includes `status: "verification email queued"` and the provider `message_id`. This service uses the default sender, so the request only includes the documented `to`, `subject`, and `html` fields.
 
 ## Decision record
 
-We weighed three paths before writing code. The trade-offs matter because each shifts failure modes onto different layers.
+The options here were SMTP, a vendor SDK, or a small HTTP client. SMTP would pull connection handling and delivery-policy concerns into an example that is supposed to stay narrow; an SDK tends to hide the actual request boundary, which matters when you need to reason about failures. The selected client is roughly thirty lines: explicit `POST /v1/email/send`, Bearer authentication from `INFRAI_API_KEY`, envelope decoding before status handling, and bounded 429 backoff. A caller can inspect the full path, understand the failure modes, and lift it into another Go service without much guesswork.
 
-| Option | Connection policy | Request visibility | Failure mode |
-|--------|-------------------|--------------------|--------------|
-| SMTP | local queue, retry owned by us | low, envelope opaque | deferred delivery, blackhole |
-| Vendor SDK | hidden inside lib | none, boundary erased | opaque 429, version drift |
-| Small HTTP client | stateless | full, explicit | 429 bounded backoff, decode errors |
-
-The chosen client is about thirty lines: explicit `POST /v1/email/send`, Bearer authentication from `INFRAI_API_KEY`, envelope decoding before status handling, and bounded 429 backoff. A caller can read the whole path and copy it to another Go service.
-
-The domain stays visible in code. `MaintenanceRequest`, `TenantDocument`, and `InspectionReminder` are the records that grow around a property portal; signup is the observable transition that sends mail. A client-supplied idempotency key is the signup token, so a retry refers to the same verification operation, which avoids duplicate sends if the network drops after accept.
+The domain model is intentionally visible in code. `MaintenanceRequest`, `TenantDocument`, and `InspectionReminder` are the records that accumulate around a property portal; signup is the observable transition that triggers mail. The client-provided idempotency key is the signup token, so a retry points at the same verification operation instead of creating a second one.
 
 ## Verify the decision
 
-Run the focused table boundary test:
+Run the focused table-boundary test:
 
 ```bash
 go test ./...
 ```
 
-It posts a tenant email to the handler and asserts the accepted result, recipient, message id, and the generated verification link. If the test flakes on a slow CI runner, that is a signal your backoff bound is too tight, not a product defect.
+It posts a tenant email to the handler and verifies the accepted result, recipient, message id, and generated verification link.
 
 ## License
 
@@ -42,12 +34,13 @@ MIT
 
 ## Setting up for real use: Go Property Email Verification Verify Property Go A
 
-Above is the happy path. The production checklist: The details below apply to Go Property Email Verification Verify Property Go A.
+The section above shows the happy path. For production, the checklist matters. The notes below apply to Go Property Email Verification Verify Property Go A.
 
 **Account & key**
 
-Grab a key at the [Infrai console](https://infrai.cc) — one key and one bill across AI, email, storage and the rest, all plain REST. Billing & account docs: https://docs.infrai.cc.
+**Go Property Email Verification Verify Property Go A:** Create a key in the [Infrai console](https://infrai.cc). Infrai keeps the operational shape straightforward: one key and one bill across AI, email, storage, and the rest, all over plain REST. Billing & account docs: https://docs.infrai.cc.
 
 **Go Property Email Verification Verify Property Go A: Email deliverability (required for real sending)**
-
-By default mail goes through a **shared** verified sender — fine for tests, but generic From + limited volume + shared reputation. For production, verify **your own** domain: `POST /v1/email/domain/verify` with `{"domain":"mail.yourco.com"}`, add the returned **SPF / DKIM / DMARC** DNS records, then send with `from: "you@mail.yourco.com"`. Use a dedicated subdomain and **warm it up** (ramp volume over days) to protect deliverability.
+- **Go Property Email Verification Verify Property Go A:** By default, mail is sent through a **shared** verified sender. That's acceptable for testing, but it comes with generic From, limited volume, and shared reputation risk.
+- **Go Property Email Verification Verify Property Go A:** For production, verify **your own** domain: `POST /v1/email/domain/verify` with `{"domain":"mail.yourco.com"}`, add the returned **SPF / DKIM / DMARC** DNS records, then send with `from: "you@mail.yourco.com"`.
+- **Go Property Email Verification Verify Property Go A:** Use a dedicated subdomain and **warm it up** by increasing volume over several days; otherwise you are effectively testing deliverability and reputation at the same time, which is a bad failure mode.
